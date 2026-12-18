@@ -1,17 +1,16 @@
 ## Overview
 
-[![Build Status](https://travis-ci.org/official-stockfish/Stockfish.svg?branch=master)](https://travis-ci.org/official-stockfish/Stockfish)
-[![Build Status](https://ci.appveyor.com/api/projects/status/github/official-stockfish/Stockfish?branch=master&svg=true)](https://ci.appveyor.com/project/mcostalba/stockfish/branch/master)
+This is a modified version of Stockfish 11 for Trapdoor Chess. It is a proof-of-concept engine and may produce illegal moves; bug reports are welcome.
+
+No GUI currently supports the Trapdoor Chess ruleset. As a temporary workaround, use any chess GUI of your choice (such as Cute Chess) for the first 12 full moves (24 plies). For the rest of the game, illegal moves may occur, and players will need to treat the board's outer ring as nonexistent.
 
 [Stockfish](https://stockfishchess.org) is a free, powerful UCI chess engine
 derived from Glaurung 2.1. It is not a complete chess program and requires a
-UCI-compatible GUI (e.g. XBoard with PolyGlot, Scid, Cute Chess, eboard, Arena,
-Sigma Chess, Shredder, Chess Partner or Fritz) in order to be used comfortably.
-Read the documentation for your GUI of choice for information about how to use
-Stockfish with it.
+UCI-compatible GUI in order to be used comfortably. Read the documentation for
+your GUI of choice for information about how to use Stockfish with it.
 
 
-## Files
+## Files 
 
 This distribution of Stockfish consists of the following files:
 
