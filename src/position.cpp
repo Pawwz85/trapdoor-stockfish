@@ -352,6 +352,97 @@ Score Position::active_psq_score() const {
 }
 
 
+/// Compute the piece-square score while omitting every trapdoor square.
+
+Score Position::evaluation_psq_score() const {
+
+    Score score = SCORE_ZERO;
+
+    for (Bitboard b = byTypeBB[ALL_PIECES] & ~trapdoors; b; )
+    {
+            Square s = pop_lsb(&b);
+            score += PSQT::psq[board[s]][s];
+    }
+
+    return score;
+}
+
+
+/// Return whether a pre-activation position needs an evaluation-only mask.
+
+bool Position::has_trapdoor_eval_pieces() const {
+
+    return !evaluationView && !trapdoors_active() && (byTypeBB[ALL_PIECES] & trapdoors);
+}
+
+
+/// Return the blended material value of pieces outside the evaluation view.
+
+Score Position::trapdoor_material_score(int factorNumerator) const {
+
+  assert(0 <= factorNumerator && factorNumerator <= 12);
+
+  int mg = 0;
+  int eg = 0;
+
+  for (Bitboard b = byTypeBB[ALL_PIECES] & trapdoors; b; )
+  {
+      Square s = pop_lsb(&b);
+      Piece pc = board[s];
+
+      if (type_of(pc) == KING)
+          continue;
+
+      int sign = color_of(pc) == WHITE ? 1 : -1;
+      mg += sign * PieceValue[MG][pc];
+      eg += sign * PieceValue[EG][pc];
+  }
+
+  return make_score(mg * factorNumerator / 12, eg * factorNumerator / 12);
+}
+
+
+/// Build a private evaluation copy with trapdoor occupancy masked.
+
+void Position::make_evaluation_view(Position& dst, StateInfo& si) const {
+
+    assert(&dst != this);
+    assert(!evaluationView);
+    assert(has_trapdoor_eval_pieces());
+
+    std::memcpy(dst.board, board, sizeof(board));
+    std::memcpy(dst.byTypeBB, byTypeBB, sizeof(byTypeBB));
+    std::memcpy(dst.byColorBB, byColorBB, sizeof(byColorBB));
+    std::memcpy(dst.pieceCount, pieceCount, sizeof(pieceCount));
+    std::memcpy(dst.pieceList, pieceList, sizeof(pieceList));
+    std::memcpy(dst.index, index, sizeof(index));
+    std::memcpy(dst.castlingRightsMask, castlingRightsMask, sizeof(castlingRightsMask));
+    std::memcpy(dst.castlingRookSquare, castlingRookSquare, sizeof(castlingRookSquare));
+    std::memcpy(dst.castlingPath, castlingPath, sizeof(castlingPath));
+    dst.gamePly = gamePly;
+    dst.sideToMove = sideToMove;
+    dst.psq = psq;
+    dst.thisThread = thisThread;
+    dst.st = &si;
+    dst.chess960 = chess960;
+      dst.evaluationView = true;
+    std::memcpy(&si, st, sizeof(StateInfo));
+
+      dst.psq = dst.evaluation_psq_score();
+
+      // Castling rooks are on the back ranks and are excluded from this view.
+    dst.clear_inactive_castling_rights();
+
+    if (si.epSquare != SQ_NONE
+            && (   !(dst.attackers_to(si.epSquare) & dst.pieces(sideToMove, PAWN))
+                    || !(dst.pieces(~sideToMove, PAWN)
+                             & (si.epSquare + pawn_push(~sideToMove)))) )
+            si.epSquare = SQ_NONE;
+
+    dst.set_state(&si);
+}
+
+
 /// Position::set_check_info() sets king attacks to detect if a move gives check
 
 void Position::set_check_info(StateInfo* si) const {
@@ -388,6 +479,7 @@ void Position::set_state(StateInfo* si) const {
   si->pawnKey = Zobrist::noPawns;
   si->nonPawnMaterial[WHITE] = si->nonPawnMaterial[BLACK] = VALUE_ZERO;
     si->checkersBB = has_king(sideToMove)
+                                 && !(evaluationView && (trapdoors & square<KING>(sideToMove)))
                                  ? attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove)
                                  : 0;
 

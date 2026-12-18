@@ -134,7 +134,9 @@ Entry* probe(const Position& pos) {
   // Map total non-pawn material into [PHASE_ENDGAME, PHASE_MIDGAME]
   e->gamePhase = Phase(((npm - EndgameLimit) * PHASE_MIDGAME) / (MidgameLimit - EndgameLimit));
 
-  if (!pos.trapdoors_active())
+  if (   !pos.trapdoors_active()
+      && pos.count<KING>(WHITE) == 1
+      && pos.count<KING>(BLACK) == 1)
   {
       // Specialized evaluation and scaling functions assume standard chess.
       for (Color c : { WHITE, BLACK })

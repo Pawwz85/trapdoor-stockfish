@@ -155,6 +155,9 @@ public:
   bool has_king(Color c) const;
   bool is_terminal() const;
   bool trapdoors_active() const;
+  bool has_trapdoor_eval_pieces() const;
+  Score trapdoor_material_score(int factorNumerator) const;
+  void make_evaluation_view(Position& dst, StateInfo& si) const;
   bool is_chess960() const;
   Thread* this_thread() const;
   bool is_draw(int ply) const;
@@ -176,6 +179,8 @@ private:
   void set_state(StateInfo* si) const;
   void set_check_info(StateInfo* si) const;
   Score active_psq_score() const;
+  Score evaluation_psq_score() const;
+  Bitboard piece_mask() const;
 
   // Other helpers
   void put_piece(Piece pc, Square s);
@@ -200,6 +205,7 @@ private:
   Thread* thisThread;
   StateInfo* st;
   bool chess960;
+  bool evaluationView;
 };
 
 namespace PSQT {
@@ -225,11 +231,11 @@ inline Piece Position::moved_piece(Move m) const {
 }
 
 inline Bitboard Position::pieces() const {
-  return byTypeBB[ALL_PIECES] & (trapdoors_active() ? ~trapdoors : ~Bitboard(0));
+  return byTypeBB[ALL_PIECES] & piece_mask();
 }
 
 inline Bitboard Position::pieces(PieceType pt) const {
-  return byTypeBB[pt] & (trapdoors_active() ? ~trapdoors : ~Bitboard(0));
+  return byTypeBB[pt] & piece_mask();
 }
 
 inline Bitboard Position::pieces(PieceType pt1, PieceType pt2) const {
@@ -237,7 +243,7 @@ inline Bitboard Position::pieces(PieceType pt1, PieceType pt2) const {
 }
 
 inline Bitboard Position::pieces(Color c) const {
-  return byColorBB[c] & (trapdoors_active() ? ~trapdoors : ~Bitboard(0));
+  return byColorBB[c] & piece_mask();
 }
 
 inline Bitboard Position::pieces(Color c, PieceType pt) const {
@@ -262,6 +268,14 @@ template<PieceType Pt> inline const Square* Position::squares(Color c) const {
 
 template<PieceType Pt> inline Square Position::square(Color c) const {
   Bitboard b = pieces(c, Pt);
+
+  if (!b && Pt == KING && evaluationView)
+  {
+      Bitboard king = byColorBB[c] & byTypeBB[KING];
+      assert(popcount(king) == 1);
+      return king ? lsb(king) : SQ_NONE;
+  }
+
   assert(popcount(b) == 1);
   return b ? lsb(b) : SQ_NONE;
 }
@@ -298,6 +312,9 @@ template<PieceType Pt>
 inline Bitboard Position::attacks_from(Square s) const {
   static_assert(Pt != PAWN, "Pawn attacks need color");
 
+  if (Pt == KING && evaluationView && (trapdoors & s))
+      return 0;
+
   return  Pt == BISHOP || Pt == ROOK ? attacks_bb<Pt>(s, pieces())
         : Pt == QUEEN  ? attacks_from<ROOK>(s) | attacks_from<BISHOP>(s)
         : PseudoAttacks[Pt][s];
@@ -309,6 +326,9 @@ inline Bitboard Position::attacks_from<PAWN>(Square s, Color c) const {
 }
 
 inline Bitboard Position::attacks_from(PieceType pt, Square s) const {
+  if (pt == KING && evaluationView && (trapdoors & s))
+      return 0;
+
   return attacks_bb(pt, s, pieces());
 }
 
@@ -374,7 +394,8 @@ inline int Position::game_ply() const {
 }
 
 inline bool Position::has_king(Color c) const {
-  return pieces(c, KING) != 0;
+  return evaluationView ? (byColorBB[c] & byTypeBB[KING]) != 0
+                        : pieces(c, KING) != 0;
 }
 
 inline bool Position::is_terminal() const {
@@ -383,6 +404,11 @@ inline bool Position::is_terminal() const {
 
 inline bool Position::trapdoors_active() const {
   return gamePly >= 24;
+}
+
+inline Bitboard Position::piece_mask() const {
+  return evaluationView ? ~trapdoors
+                        : trapdoors_active() ? ~trapdoors : ~Bitboard(0);
 }
 
 inline int Position::rule50_count() const {

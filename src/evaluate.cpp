@@ -156,7 +156,8 @@ namespace {
 
   public:
     Evaluation() = delete;
-    explicit Evaluation(const Position& p) : pos(p) {}
+    explicit Evaluation(const Position& p, Score trapdoorMaterial = SCORE_ZERO)
+      : pos(p), trapdoorMaterial(trapdoorMaterial) {}
     Evaluation& operator=(const Evaluation&) = delete;
     Value value();
 
@@ -171,6 +172,7 @@ namespace {
     Score initiative(Score score) const;
 
     const Position& pos;
+    Score trapdoorMaterial;
     Material::Entry* me;
     Pawns::Entry* pe;
     Bitboard mobilityArea[COLOR_NB];
@@ -684,7 +686,7 @@ namespace {
     behind |= shift<Down+Down>(behind);
 
     int bonus = popcount(safe) + popcount(behind & safe & ~attackedBy[Them][ALL_PIECES]);
-    int weight = pos.count<ALL_PIECES>(Us) - 1;
+    int weight = pos.count<ALL_PIECES>(Us) - pos.count<KING>(Us);
     Score score = make_score(bonus * weight * weight / 16, 0);
 
     if (T)
@@ -776,10 +778,17 @@ namespace {
     // Probe the material hash table
     me = Material::probe(pos);
 
+    Value trapdoorValue =  (mg_value(trapdoorMaterial) * int(me->game_phase())
+                + eg_value(trapdoorMaterial) * int(PHASE_MIDGAME - me->game_phase()))
+               / PHASE_MIDGAME;
+
     // If we have a specialized evaluation function for the current material
     // configuration, call it and return.
     if (me->specialized_eval_exists())
-        return me->evaluate(pos);
+    {
+      Value value = me->evaluate(pos);
+      return value + (pos.side_to_move() == WHITE ? trapdoorValue : -trapdoorValue);
+    }
 
     // Initialize score by reading the incrementally updated scores included in
     // the position object (material + piece square tables) and the material
@@ -793,7 +802,7 @@ namespace {
     // Early exit if score is high
     Value v = (mg_value(score) + eg_value(score)) / 2;
     if (abs(v) > LazyThreshold + pos.non_pawn_material() / 64)
-       return pos.side_to_move() == WHITE ? v : -v;
+       return pos.side_to_move() == WHITE ? v + trapdoorValue : -v - trapdoorValue;
 
     // Main evaluation begins here
 
@@ -825,14 +834,14 @@ namespace {
     // In case of tracing add all remaining individual evaluation terms
     if (T)
     {
-        Trace::add(MATERIAL, pos.psq_score());
+        Trace::add(MATERIAL, pos.psq_score() + trapdoorMaterial);
         Trace::add(IMBALANCE, me->imbalance());
         Trace::add(PAWN, pe->pawn_score(WHITE), pe->pawn_score(BLACK));
         Trace::add(MOBILITY, mobility[WHITE], mobility[BLACK]);
-        Trace::add(TOTAL, score);
+        Trace::add(TOTAL, score + trapdoorMaterial);
     }
 
-    return  (pos.side_to_move() == WHITE ? v : -v) // Side to move point of view
+      return  (pos.side_to_move() == WHITE ? v + trapdoorValue : -v - trapdoorValue)
            + Eval::Tempo;
   }
 
@@ -850,7 +859,18 @@ Value Eval::evaluate(const Position& pos) {
       return !us && !them ? VALUE_DRAW : us ? mate_in(0) : mated_in(0);
   }
 
-  return Evaluation<NO_TRACE>(pos).value();
+      int trapdoorFactor = 12 - std::min(pos.game_ply() / 2, 12);
+      Score trapdoorMaterial = pos.trapdoor_material_score(trapdoorFactor);
+
+  if (pos.has_trapdoor_eval_pieces())
+  {
+      StateInfo evalState;
+      Position evalPosition;
+      pos.make_evaluation_view(evalPosition, evalState);
+        return Evaluation<NO_TRACE>(evalPosition, trapdoorMaterial).value();
+  }
+
+      return Evaluation<NO_TRACE>(pos, trapdoorMaterial).value();
 }
 
 
@@ -869,14 +889,27 @@ std::string Eval::trace(const Position& pos) {
                  : "Terminal: opponent king is absent";
   }
 
-  if (pos.checkers())
+  int trapdoorFactor = 12 - std::min(pos.game_ply() / 2, 12);
+  Score trapdoorMaterial = pos.trapdoor_material_score(trapdoorFactor);
+
+          StateInfo evalState;
+          Position evalPosition;
+          const Position* evalPos = &pos;
+
+          if (pos.has_trapdoor_eval_pieces())
+          {
+            pos.make_evaluation_view(evalPosition, evalState);
+            evalPos = &evalPosition;
+          }
+
+          if (evalPos->checkers())
       return "Total evaluation: none (in check)";
 
   std::memset(scores, 0, sizeof(scores));
 
   pos.this_thread()->contempt = SCORE_ZERO; // Reset any dynamic contempt
 
-  Value v = Evaluation<TRACE>(pos).value();
+  Value v = Evaluation<TRACE>(*evalPos, trapdoorMaterial).value();
 
   v = pos.side_to_move() == WHITE ? v : -v; // Trace scores are from white's point of view
 

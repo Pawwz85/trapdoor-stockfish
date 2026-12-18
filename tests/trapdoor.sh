@@ -35,6 +35,60 @@ cat << EOF > trapdoor-terminal.exp
   expect eof
 EOF
 
+cat << EOF > trapdoor-eval.exp
+  set timeout 10
+  spawn ./stockfish
+  send "position fen 8/8/3k4/8/4K3/8/8/8 w - - 0 1\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set baseRook0 [expr {\$expect_out(1,string) + 0.0}]
+  send "position fen 8/8/3k4/8/r3K3/8/8/8 w - - 0 1\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set rook0 [expr {\$expect_out(1,string) + 0.0}]
+  send "position fen 8/8/3k4/8/4K3/8/8/8 w - - 0 7\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set baseRook12 [expr {\$expect_out(1,string) + 0.0}]
+  send "position fen 8/8/3k4/8/r3K3/8/8/8 w - - 0 7\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set rook12 [expr {\$expect_out(1,string) + 0.0}]
+  send "position fen 8/8/3k4/8/4K3/8/8/8 w - - 0 13\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set baseRook24 [expr {\$expect_out(1,string) + 0.0}]
+  send "position fen 8/8/3k4/8/r3K3/8/8/8 w - - 0 13\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set rook24 [expr {\$expect_out(1,string) + 0.0}]
+  set fullDelta [expr {\$baseRook0 - \$rook0}]
+  set halfDelta [expr {\$baseRook12 - \$rook12}]
+  set zeroDelta [expr {\$baseRook24 - \$rook24}]
+  if {\$fullDelta <= 0 || abs(\$fullDelta - 2 * \$halfDelta) > 0.02 || abs(\$zeroDelta) > 0.02} {exit 1}
+
+  send "position fen 8/8/3k4/8/p3K3/8/8/8 w - - 0 1\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set pawn0 [expr {\$baseRook0 - (\$expect_out(1,string) + 0.0)}]
+  send "position fen 8/8/3k4/8/p3K3/8/8/8 w - - 0 7\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set pawn12 [expr {\$baseRook12 - (\$expect_out(1,string) + 0.0)}]
+  send "position fen 8/8/3k4/8/p3K3/8/8/8 w - - 0 13\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  set pawn24 [expr {\$baseRook24 - (\$expect_out(1,string) + 0.0)}]
+  if {\$pawn0 <= 0 || abs(\$pawn0 - 2 * \$pawn12) > 0.02 || abs(\$pawn24) > 0.02} {exit 1}
+
+  send "position fen 8/8/3k4/8/4K3/8/1r6/8 w - - 0 1\n"
+  send "eval\n"
+  expect -re {Total evaluation: ([+-]?[0-9.]+) \(white side\)}
+  if {(\$expect_out(1,string) + 0.0) >= \$rook0} {exit 1}
+  send "quit\n"
+  expect eof
+EOF
+
 # The hidden rook must not check the king or move, but remains in the FEN.
 expect trapdoor-perft.exp "8/8/3k4/8/r3K3/8/8/8 w - - 0 13" 6 > /dev/null
 expect trapdoor-perft.exp "8/8/3k4/8/r3K3/8/8/8 b - - 0 13" 6 > /dev/null
@@ -58,6 +112,9 @@ expect trapdoor-terminal.exp "position fen 4k3/8/8/8/8/8/8/4K3 w - - 0 13" "cp 0
 # A move on ply 23 may enter a trapdoor and end the game at ply 24.
 expect trapdoor-terminal.exp "position fen 4k3/8/8/8/4K3/8/8/8 b - - 0 12 moves e8f8" "mate 0" > /dev/null
 
-rm trapdoor-perft.exp trapdoor-terminal.exp
+# A hidden rook contributes exactly as if absent; moving it off the trapdoor restores its value.
+expect trapdoor-eval.exp > /dev/null
+
+rm trapdoor-perft.exp trapdoor-terminal.exp trapdoor-eval.exp
 
 echo "trapdoor testing OK"
