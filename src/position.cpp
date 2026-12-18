@@ -41,6 +41,7 @@ namespace Zobrist {
   Key psq[PIECE_NB][SQUARE_NB];
   Key enpassant[FILE_NB];
   Key castling[CASTLING_RIGHT_NB];
+    Key trapdoorPly[25];
   Key side, noPawns;
 }
 
@@ -74,8 +75,9 @@ std::ostream& operator<<(std::ostream& os, const Position& pos) {
   for (Bitboard b = pos.checkers(); b; )
       os << UCI::square(pop_lsb(&b)) << " ";
 
-  if (    int(Tablebases::MaxCardinality) >= popcount(pos.pieces())
-      && !pos.can_castle(ANY_CASTLING))
+    if (    !pos.trapdoors_active()
+            && int(Tablebases::MaxCardinality) >= popcount(pos.pieces())
+            && !pos.can_castle(ANY_CASTLING))
   {
       StateInfo st;
       Position p;
@@ -131,6 +133,9 @@ void Position::init() {
 
   Zobrist::side = rng.rand<Key>();
   Zobrist::noPawns = rng.rand<Key>();
+
+    for (int ply = 0; ply <= 24; ++ply)
+            Zobrist::trapdoorPly[ply] = rng.rand<Key>();
 
   // Prepare the cuckoo tables
   std::memset(cuckoo, 0, sizeof(cuckoo));
@@ -279,8 +284,21 @@ Position& Position::set(const string& fenStr, bool isChess960, StateInfo* si, Th
   // handle also common incorrect FEN with fullmove = 0.
   gamePly = std::max(2 * (gamePly - 1), 0) + (sideToMove == BLACK);
 
+  if (trapdoors_active() && st->epSquare != SQ_NONE)
+  {
+      bool epCapturable =   (attackers_to(st->epSquare) & pieces(sideToMove, PAWN))
+                         && (pieces(~sideToMove, PAWN)
+                             & (st->epSquare + pawn_push(~sideToMove)));
+
+      if (!epCapturable)
+          st->epSquare = SQ_NONE;
+  }
+
   chess960 = isChess960;
   thisThread = th;
+  if (trapdoors_active())
+      clear_inactive_castling_rights();
+  psq = active_psq_score();
   set_state(st);
 
   assert(pos_is_ok());
@@ -310,9 +328,40 @@ void Position::set_castling_right(Color c, Square rfrom) {
 }
 
 
+/// Clear castling rights because castling destinations are trapdoor squares.
+
+void Position::clear_inactive_castling_rights() {
+
+    st->castlingRights = NO_CASTLING;
+}
+
+
+/// Compute the piece-square score over pieces that remain active.
+
+Score Position::active_psq_score() const {
+
+    Score score = SCORE_ZERO;
+
+    for (Bitboard b = pieces(); b; )
+    {
+        Square s = pop_lsb(&b);
+        score += PSQT::psq[board[s]][s];
+    }
+
+    return score;
+}
+
+
 /// Position::set_check_info() sets king attacks to detect if a move gives check
 
 void Position::set_check_info(StateInfo* si) const {
+
+    std::memset(si->blockersForKing, 0, sizeof(si->blockersForKing));
+    std::memset(si->pinners, 0, sizeof(si->pinners));
+    std::memset(si->checkSquares, 0, sizeof(si->checkSquares));
+
+    if (!has_king(WHITE) || !has_king(BLACK))
+            return;
 
   si->blockersForKing[WHITE] = slider_blockers(pieces(BLACK), square<KING>(WHITE), si->pinners[BLACK]);
   si->blockersForKing[BLACK] = slider_blockers(pieces(WHITE), square<KING>(BLACK), si->pinners[WHITE]);
@@ -338,7 +387,9 @@ void Position::set_state(StateInfo* si) const {
   si->key = si->materialKey = 0;
   si->pawnKey = Zobrist::noPawns;
   si->nonPawnMaterial[WHITE] = si->nonPawnMaterial[BLACK] = VALUE_ZERO;
-  si->checkersBB = attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove);
+    si->checkersBB = has_king(sideToMove)
+                                 ? attackers_to(square<KING>(sideToMove)) & pieces(~sideToMove)
+                                 : 0;
 
   set_check_info(si);
 
@@ -362,10 +413,14 @@ void Position::set_state(StateInfo* si) const {
       si->key ^= Zobrist::side;
 
   si->key ^= Zobrist::castling[si->castlingRights];
+  si->key ^= Zobrist::trapdoorPly[std::min(gamePly, 24)];
 
   for (Piece pc : Pieces)
-      for (int cnt = 0; cnt < pieceCount[pc]; ++cnt)
+      for (int cnt = 0; cnt < popcount(pieces(color_of(pc), type_of(pc))); ++cnt)
           si->materialKey ^= Zobrist::psq[pc][cnt];
+
+  if (trapdoors_active())
+      si->materialKey ^= Zobrist::trapdoorPly[24];
 }
 
 
@@ -402,14 +457,14 @@ const string Position::fen() const {
   {
       for (File f = FILE_A; f <= FILE_H; ++f)
       {
-          for (emptyCnt = 0; f <= FILE_H && empty(make_square(f, r)); ++f)
+          for (emptyCnt = 0; f <= FILE_H && board[make_square(f, r)] == NO_PIECE; ++f)
               ++emptyCnt;
 
           if (emptyCnt)
               ss << emptyCnt;
 
           if (f <= FILE_H)
-              ss << PieceToChar[piece_on(make_square(f, r))];
+              ss << PieceToChar[board[make_square(f, r)]];
       }
 
       if (r > RANK_1)
@@ -493,9 +548,15 @@ bool Position::legal(Move m) const {
 
   assert(is_ok(m));
 
+    if (is_terminal())
+            return false;
+
   Color us = sideToMove;
   Square from = from_sq(m);
   Square to = to_sq(m);
+
+    if (trapdoors_active() && (trapdoors & (square_bb(from) | square_bb(to))))
+            return false;
 
   assert(color_of(moved_piece(m)) == us);
   assert(piece_on(square<KING>(us)) == make_piece(us, KING));
@@ -556,10 +617,16 @@ bool Position::legal(Move m) const {
 
 bool Position::pseudo_legal(const Move m) const {
 
+    if (is_terminal())
+            return false;
+
   Color us = sideToMove;
   Square from = from_sq(m);
   Square to = to_sq(m);
   Piece pc = moved_piece(m);
+
+    if (trapdoors_active() && (trapdoors & (square_bb(from) | square_bb(to))))
+            return false;
 
   // Use a slower but simpler function for uncommon cases
   if (type_of(m) != NORMAL)
@@ -571,7 +638,7 @@ bool Position::pseudo_legal(const Move m) const {
 
   // If the 'from' square is not occupied by a piece belonging to the side to
   // move, the move is obviously not legal.
-  if (pc == NO_PIECE || color_of(pc) != us)
+    if (pc == NO_PIECE || color_of(pc) != us || !(pieces(us) & from))
       return false;
 
   // The destination square cannot be occupied by a friendly piece
@@ -689,6 +756,7 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
 
   thisThread->nodes.fetch_add(1, std::memory_order_relaxed);
   Key k = st->key ^ Zobrist::side;
+    int previousGamePly = gamePly;
 
   // Copy some fields of the old state to our new StateInfo object except the
   // ones which are going to be recalculated from scratch anyway and then switch
@@ -702,13 +770,14 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
   ++gamePly;
   ++st->rule50;
   ++st->pliesFromNull;
+    bool activatingTrapdoors = previousGamePly < 24 && gamePly >= 24;
 
   Color us = sideToMove;
   Color them = ~us;
   Square from = from_sq(m);
   Square to = to_sq(m);
-  Piece pc = piece_on(from);
-  Piece captured = type_of(m) == ENPASSANT ? make_piece(them, PAWN) : piece_on(to);
+    Piece pc = board[from];
+    Piece captured = type_of(m) == ENPASSANT ? make_piece(them, PAWN) : board[to];
 
   assert(color_of(pc) == us);
   assert(captured == NO_PIECE || color_of(captured) == (type_of(m) != CASTLING ? them : us));
@@ -757,8 +826,12 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
 
       // Update material hash key and prefetch access to materialTable
       k ^= Zobrist::psq[captured][capsq];
-      st->materialKey ^= Zobrist::psq[captured][pieceCount[captured]];
-      prefetch(thisThread->materialTable[st->materialKey]);
+      if (!activatingTrapdoors)
+      {
+          st->materialKey ^= Zobrist::psq[captured]
+                           [popcount(pieces(color_of(captured), type_of(captured)))];
+          prefetch(thisThread->materialTable[st->materialKey]);
+      }
 
       // Reset rule 50 counter
       st->rule50 = 0;
@@ -810,8 +883,10 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
           // Update hash keys
           k ^= Zobrist::psq[pc][to] ^ Zobrist::psq[promotion][to];
           st->pawnKey ^= Zobrist::psq[pc][to];
-          st->materialKey ^=  Zobrist::psq[promotion][pieceCount[promotion]-1]
-                            ^ Zobrist::psq[pc][pieceCount[pc]];
+          if (!activatingTrapdoors)
+              st->materialKey ^=  Zobrist::psq[promotion]
+                                    [popcount(pieces(us, type_of(promotion))) - 1]
+                                ^ Zobrist::psq[pc][popcount(pieces(us, PAWN))];
 
           // Update material
           st->nonPawnMaterial[us] += PieceValue[MG][promotion];
@@ -827,16 +902,27 @@ void Position::do_move(Move m, StateInfo& newSt, bool givesCheck) {
   // Set capture piece
   st->capturedPiece = captured;
 
-  // Update the key with the final value
-  st->key = k;
-
-  // Calculate checkers bitboard (if move gives check)
-  st->checkersBB = givesCheck ? attackers_to(square<KING>(them)) & pieces(us) : 0;
-
   sideToMove = ~sideToMove;
 
-  // Update king attacks used for fast check detection
-  set_check_info(st);
+    if (activatingTrapdoors)
+  {
+      clear_inactive_castling_rights();
+      set_state(st);
+      psq = active_psq_score();
+  }
+  else
+  {
+      k ^= Zobrist::trapdoorPly[std::min(previousGamePly, 24)]
+         ^ Zobrist::trapdoorPly[std::min(gamePly, 24)];
+      st->key = k;
+
+      // Calculate checkers bitboard (if move gives check)
+      st->checkersBB = givesCheck && has_king(them)
+                     ? attackers_to(square<KING>(them)) & pieces(us) : 0;
+
+      // Update king attacks used for fast check detection
+      set_check_info(st);
+  }
 
   // Calculate the repetition info. It is the ply distance from the previous
   // occurrence of the same position, negative in the 3-fold case, or zero
@@ -873,7 +959,8 @@ void Position::undo_move(Move m) {
   Color us = sideToMove;
   Square from = from_sq(m);
   Square to = to_sq(m);
-  Piece pc = piece_on(to);
+    Piece pc = board[to];
+    bool undoActivation = gamePly == 24;
 
   assert(empty(from) || type_of(m) == CASTLING);
   assert(type_of(st->capturedPiece) != KING);
@@ -920,6 +1007,9 @@ void Position::undo_move(Move m) {
   // Finally point our state pointer back to the previous state
   st = st->previous;
   --gamePly;
+
+    if (undoActivation)
+            psq = active_psq_score();
 
   assert(pos_is_ok());
 }
@@ -1001,7 +1091,9 @@ Key Position::key_after(Move m) const {
   if (captured)
       k ^= Zobrist::psq[captured][to];
 
-  return k ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from];
+    return k ^ Zobrist::psq[pc][to] ^ Zobrist::psq[pc][from]
+                     ^ Zobrist::trapdoorPly[std::min(gamePly, 24)]
+                     ^ Zobrist::trapdoorPly[std::min(gamePly + 1, 24)];
 }
 
 
@@ -1113,6 +1205,9 @@ bool Position::see_ge(Move m, Value threshold) const {
 
 bool Position::is_draw(int ply) const {
 
+    if (is_terminal())
+            return !has_king(WHITE) && !has_king(BLACK);
+
   if (st->rule50 > 99 && (!checkers() || MoveList<LEGAL>(*this).size()))
       return true;
 
@@ -1179,7 +1274,9 @@ bool Position::has_game_cycle(int ply) const {
               // repetition rather than a move to the current position.
               // In the cuckoo table, both moves Rc1c5 and Rc5c1 are stored in
               // the same location, so we have to select which square to check.
-              if (color_of(piece_on(empty(s1) ? s2 : s1)) != side_to_move())
+              Square src = empty(s1) ? s2 : s1;
+              if (   !(pieces(side_to_move()) & src)
+                  || color_of(piece_on(src)) != side_to_move())
                   continue;
 
               // For repetitions before or at the root, require one more
@@ -1236,8 +1333,9 @@ bool Position::pos_is_ok() const {
   constexpr bool Fast = true; // Quick (default) or full check?
 
   if (   (sideToMove != WHITE && sideToMove != BLACK)
-      || piece_on(square<KING>(WHITE)) != W_KING
-      || piece_on(square<KING>(BLACK)) != B_KING
+      || (   !trapdoors_active()
+          && (pieceCount[W_KING] != 1 || pieceCount[B_KING] != 1))
+      || pieceCount[W_KING] > 1 || pieceCount[B_KING] > 1
       || (   ep_square() != SQ_NONE
           && relative_rank(sideToMove, ep_square()) != RANK_6))
       assert(0 && "pos_is_ok: Default");
@@ -1245,25 +1343,26 @@ bool Position::pos_is_ok() const {
   if (Fast)
       return true;
 
-  if (   pieceCount[W_KING] != 1
-      || pieceCount[B_KING] != 1
-      || attackers_to(square<KING>(~sideToMove)) & pieces(sideToMove))
+  if (   pieceCount[W_KING] > 1
+      || pieceCount[B_KING] > 1
+      || (   has_king(~sideToMove)
+          && attackers_to(square<KING>(~sideToMove)) & pieces(sideToMove)))
       assert(0 && "pos_is_ok: Kings");
 
-  if (   (pieces(PAWN) & (Rank1BB | Rank8BB))
+  if (   (byTypeBB[PAWN] & (Rank1BB | Rank8BB))
       || pieceCount[W_PAWN] > 8
       || pieceCount[B_PAWN] > 8)
       assert(0 && "pos_is_ok: Pawns");
 
-  if (   (pieces(WHITE) & pieces(BLACK))
-      || (pieces(WHITE) | pieces(BLACK)) != pieces()
-      || popcount(pieces(WHITE)) > 16
-      || popcount(pieces(BLACK)) > 16)
+  if (   (byColorBB[WHITE] & byColorBB[BLACK])
+      || (byColorBB[WHITE] | byColorBB[BLACK]) != byTypeBB[ALL_PIECES]
+      || popcount(byColorBB[WHITE]) > 16
+      || popcount(byColorBB[BLACK]) > 16)
       assert(0 && "pos_is_ok: Bitboards");
 
   for (PieceType p1 = PAWN; p1 <= KING; ++p1)
       for (PieceType p2 = PAWN; p2 <= KING; ++p2)
-          if (p1 != p2 && (pieces(p1) & pieces(p2)))
+          if (p1 != p2 && (byTypeBB[p1] & byTypeBB[p2]))
               assert(0 && "pos_is_ok: Bitboards");
 
   StateInfo si = *st;
@@ -1273,7 +1372,7 @@ bool Position::pos_is_ok() const {
 
   for (Piece pc : Pieces)
   {
-      if (   pieceCount[pc] != popcount(pieces(color_of(pc), type_of(pc)))
+    if (   pieceCount[pc] != popcount(byColorBB[color_of(pc)] & byTypeBB[type_of(pc)])
           || pieceCount[pc] != std::count(board, board + SQUARE_NB, pc))
           assert(0 && "pos_is_ok: Pieces");
 

@@ -265,6 +265,9 @@ namespace {
 
     for (Square s = *pl; s != SQ_NONE; s = *++pl)
     {
+        if (!(pos.pieces(Us, Pt) & s))
+            continue;
+
         // Find attacked squares, including x-ray attacks for bishops and rooks
         b = Pt == BISHOP ? attacks_bb<BISHOP>(s, pos.pieces() ^ pos.pieces(QUEEN))
           : Pt ==   ROOK ? attacks_bb<  ROOK>(s, pos.pieces() ^ pos.pieces(QUEEN) ^ pos.pieces(Us, ROOK))
@@ -325,9 +328,9 @@ namespace {
                     && (s == relative_square(Us, SQ_A1) || s == relative_square(Us, SQ_H1)))
                 {
                     Direction d = pawn_push(Us) + (file_of(s) == FILE_A ? EAST : WEST);
-                    if (pos.piece_on(s + d) == make_piece(Us, PAWN))
+                    if (pos.pieces(Us, PAWN) & (s + d))
                         score -= !pos.empty(s + d + pawn_push(Us))                ? CorneredBishop * 4
-                                : pos.piece_on(s + d + d) == make_piece(Us, PAWN) ? CorneredBishop * 2
+                                : (pos.pieces(Us, PAWN) & (s + d + d))             ? CorneredBishop * 2
                                                                                   : CorneredBishop;
                 }
             }
@@ -840,6 +843,13 @@ namespace {
 /// evaluation of the position from the point of view of the side to move.
 
 Value Eval::evaluate(const Position& pos) {
+  if (pos.is_terminal())
+  {
+      bool us = pos.has_king(pos.side_to_move());
+      bool them = pos.has_king(~pos.side_to_move());
+      return !us && !them ? VALUE_DRAW : us ? mate_in(0) : mated_in(0);
+  }
+
   return Evaluation<NO_TRACE>(pos).value();
 }
 
@@ -849,6 +859,15 @@ Value Eval::evaluate(const Position& pos) {
 /// descriptions and values of each evaluation term. Useful for debugging.
 
 std::string Eval::trace(const Position& pos) {
+
+  if (pos.is_terminal())
+  {
+      bool us = pos.has_king(pos.side_to_move());
+      bool them = pos.has_king(~pos.side_to_move());
+      return !us && !them ? "Terminal: both kings are absent"
+           : !us ? "Terminal: side to move has no king"
+                 : "Terminal: opponent king is absent";
+  }
 
   if (pos.checkers())
       return "Total evaluation: none (in check)";

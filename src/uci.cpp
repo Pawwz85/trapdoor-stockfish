@@ -287,7 +287,7 @@ string UCI::move(Move m, bool chess960) {
   Square to = to_sq(m);
 
   if (m == MOVE_NONE)
-      return "(none)";
+      return "0000";
 
   if (m == MOVE_NULL)
       return "0000";
@@ -308,6 +308,9 @@ string UCI::move(Move m, bool chess960) {
 /// (g1f3, a7a8q) to the corresponding legal Move, if any.
 
 Move UCI::to_move(const Position& pos, string& str) {
+
+    if (pos.is_terminal())
+            return MOVE_NONE;
 
   if (str.length() == 5) // Junior could send promotion piece in uppercase
       str[4] = char(tolower(str[4]));

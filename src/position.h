@@ -152,6 +152,9 @@ public:
   // Other properties of the position
   Color side_to_move() const;
   int game_ply() const;
+  bool has_king(Color c) const;
+  bool is_terminal() const;
+  bool trapdoors_active() const;
   bool is_chess960() const;
   Thread* this_thread() const;
   bool is_draw(int ply) const;
@@ -169,8 +172,10 @@ public:
 private:
   // Initialization helpers (used while setting up a position)
   void set_castling_right(Color c, Square rfrom);
+  void clear_inactive_castling_rights();
   void set_state(StateInfo* si) const;
   void set_check_info(StateInfo* si) const;
+  Score active_psq_score() const;
 
   // Other helpers
   void put_piece(Piece pc, Square s);
@@ -208,7 +213,7 @@ inline Color Position::side_to_move() const {
 }
 
 inline bool Position::empty(Square s) const {
-  return board[s] == NO_PIECE;
+  return !(pieces() & s);
 }
 
 inline Piece Position::piece_on(Square s) const {
@@ -220,35 +225,35 @@ inline Piece Position::moved_piece(Move m) const {
 }
 
 inline Bitboard Position::pieces() const {
-  return byTypeBB[ALL_PIECES];
+  return byTypeBB[ALL_PIECES] & (trapdoors_active() ? ~trapdoors : ~Bitboard(0));
 }
 
 inline Bitboard Position::pieces(PieceType pt) const {
-  return byTypeBB[pt];
+  return byTypeBB[pt] & (trapdoors_active() ? ~trapdoors : ~Bitboard(0));
 }
 
 inline Bitboard Position::pieces(PieceType pt1, PieceType pt2) const {
-  return byTypeBB[pt1] | byTypeBB[pt2];
+  return pieces(pt1) | pieces(pt2);
 }
 
 inline Bitboard Position::pieces(Color c) const {
-  return byColorBB[c];
+  return byColorBB[c] & (trapdoors_active() ? ~trapdoors : ~Bitboard(0));
 }
 
 inline Bitboard Position::pieces(Color c, PieceType pt) const {
-  return byColorBB[c] & byTypeBB[pt];
+  return pieces(c) & pieces(pt);
 }
 
 inline Bitboard Position::pieces(Color c, PieceType pt1, PieceType pt2) const {
-  return byColorBB[c] & (byTypeBB[pt1] | byTypeBB[pt2]);
+  return pieces(c) & pieces(pt1, pt2);
 }
 
 template<PieceType Pt> inline int Position::count(Color c) const {
-  return pieceCount[make_piece(c, Pt)];
+  return popcount(pieces(c, Pt));
 }
 
 template<PieceType Pt> inline int Position::count() const {
-  return pieceCount[make_piece(WHITE, Pt)] + pieceCount[make_piece(BLACK, Pt)];
+  return popcount(pieces(Pt));
 }
 
 template<PieceType Pt> inline const Square* Position::squares(Color c) const {
@@ -256,8 +261,9 @@ template<PieceType Pt> inline const Square* Position::squares(Color c) const {
 }
 
 template<PieceType Pt> inline Square Position::square(Color c) const {
-  assert(pieceCount[make_piece(c, Pt)] == 1);
-  return pieceList[make_piece(c, Pt)][0];
+  Bitboard b = pieces(c, Pt);
+  assert(popcount(b) == 1);
+  return b ? lsb(b) : SQ_NONE;
 }
 
 inline Square Position::ep_square() const {
@@ -292,7 +298,7 @@ template<PieceType Pt>
 inline Bitboard Position::attacks_from(Square s) const {
   static_assert(Pt != PAWN, "Pawn attacks need color");
 
-  return  Pt == BISHOP || Pt == ROOK ? attacks_bb<Pt>(s, byTypeBB[ALL_PIECES])
+  return  Pt == BISHOP || Pt == ROOK ? attacks_bb<Pt>(s, pieces())
         : Pt == QUEEN  ? attacks_from<ROOK>(s) | attacks_from<BISHOP>(s)
         : PseudoAttacks[Pt][s];
 }
@@ -303,11 +309,11 @@ inline Bitboard Position::attacks_from<PAWN>(Square s, Color c) const {
 }
 
 inline Bitboard Position::attacks_from(PieceType pt, Square s) const {
-  return attacks_bb(pt, s, byTypeBB[ALL_PIECES]);
+  return attacks_bb(pt, s, pieces());
 }
 
 inline Bitboard Position::attackers_to(Square s) const {
-  return attackers_to(s, byTypeBB[ALL_PIECES]);
+  return attackers_to(s, pieces());
 }
 
 inline Bitboard Position::checkers() const {
@@ -367,13 +373,25 @@ inline int Position::game_ply() const {
   return gamePly;
 }
 
+inline bool Position::has_king(Color c) const {
+  return pieces(c, KING) != 0;
+}
+
+inline bool Position::is_terminal() const {
+  return !has_king(WHITE) || !has_king(BLACK);
+}
+
+inline bool Position::trapdoors_active() const {
+  return gamePly >= 24;
+}
+
 inline int Position::rule50_count() const {
   return st->rule50;
 }
 
 inline bool Position::opposite_bishops() const {
-  return   pieceCount[W_BISHOP] == 1
-        && pieceCount[B_BISHOP] == 1
+  return   count<BISHOP>(WHITE) == 1
+        && count<BISHOP>(BLACK) == 1
         && opposite_colors(square<BISHOP>(WHITE), square<BISHOP>(BLACK));
 }
 

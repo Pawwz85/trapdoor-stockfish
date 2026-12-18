@@ -152,6 +152,13 @@ namespace {
   template <NodeType NT>
   Value qsearch(Position& pos, Stack* ss, Value alpha, Value beta, Depth depth = 0);
 
+    Value terminal_value(const Position& pos, int ply) {
+
+        bool us = pos.has_king(pos.side_to_move());
+        bool them = pos.has_king(~pos.side_to_move());
+        return !us && !them ? VALUE_DRAW : us ? mate_in(ply) : mated_in(ply);
+    }
+
   Value value_to_tt(Value v, int ply);
   Value value_from_tt(Value v, int ply, int r50c);
   void update_pv(Move* pv, Move move, Move* childPv);
@@ -164,6 +171,9 @@ namespace {
   // to the given depth are generated and counted, and the sum is returned.
   template<bool Root>
   uint64_t perft(Position& pos, Depth depth) {
+
+    if (pos.is_terminal())
+        return 0;
 
     StateInfo st;
     uint64_t cnt, nodes = 0;
@@ -218,7 +228,7 @@ void MainThread::search() {
 
   if (Limits.perft)
   {
-      nodes = perft<true>(rootPos, Limits.perft);
+      nodes = rootPos.is_terminal() ? 0 : perft<true>(rootPos, Limits.perft);
       sync_cout << "\nNodes searched: " << nodes << "\n" << sync_endl;
       return;
   }
@@ -231,7 +241,8 @@ void MainThread::search() {
   {
       rootMoves.emplace_back(MOVE_NONE);
       sync_cout << "info depth 0 score "
-                << UCI::value(rootPos.checkers() ? -VALUE_MATE : VALUE_DRAW)
+                << UCI::value(rootPos.is_terminal() ? terminal_value(rootPos, 0)
+                                   : rootPos.checkers() ? mated_in(0) : VALUE_DRAW)
                 << sync_endl;
   }
   else
@@ -597,6 +608,9 @@ namespace {
     constexpr bool PvNode = NT == PV;
     const bool rootNode = PvNode && ss->ply == 0;
 
+    if (pos.is_terminal())
+        return terminal_value(pos, ss->ply);
+
     // Check if we have an upcoming move which draws by repetition, or
     // if the opponent had an alternative move earlier to this position.
     if (   pos.rule50_count() >= 3
@@ -733,7 +747,7 @@ namespace {
     }
 
     // Step 5. Tablebases probe
-    if (!rootNode && TB::Cardinality)
+    if (!rootNode && TB::Cardinality && !pos.trapdoors_active())
     {
         int piecesCount = pos.count<ALL_PIECES>();
 
@@ -1351,6 +1365,9 @@ moves_loop: // When in check, search starts from here
 
     constexpr bool PvNode = NT == PV;
 
+    if (pos.is_terminal())
+        return terminal_value(pos, ss->ply);
+
     assert(alpha >= -VALUE_INFINITE && alpha < beta && beta <= VALUE_INFINITE);
     assert(PvNode || (alpha == beta - 1));
     assert(depth <= 0);
@@ -1755,7 +1772,8 @@ string UCI::pv(const Position& pos, Depth depth, Value alpha, Value beta) {
   size_t pvIdx = pos.this_thread()->pvIdx;
   size_t multiPV = std::min((size_t)Options["MultiPV"], rootMoves.size());
   uint64_t nodesSearched = Threads.nodes_searched();
-  uint64_t tbHits = Threads.tb_hits() + (TB::RootInTB ? rootMoves.size() : 0);
+    bool rootTB = TB::RootInTB && !pos.trapdoors_active();
+    uint64_t tbHits = Threads.tb_hits() + (rootTB ? rootMoves.size() : 0);
 
   for (size_t i = 0; i < multiPV; ++i)
   {
@@ -1767,7 +1785,7 @@ string UCI::pv(const Position& pos, Depth depth, Value alpha, Value beta) {
       Depth d = updated ? depth : depth - 1;
       Value v = updated ? rootMoves[i].score : rootMoves[i].previousScore;
 
-      bool tb = TB::RootInTB && abs(v) < VALUE_MATE - MAX_PLY;
+    bool tb = rootTB && abs(v) < VALUE_MATE - MAX_PLY;
       v = tb ? rootMoves[i].tbScore : v;
 
       if (ss.rdbuf()->in_avail()) // Not at first line

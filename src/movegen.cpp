@@ -66,6 +66,11 @@ namespace {
     Bitboard pawnsOn7    = pos.pieces(Us, PAWN) &  TRank7BB;
     Bitboard pawnsNotOn7 = pos.pieces(Us, PAWN) & ~TRank7BB;
 
+    if (pos.trapdoors_active()) {
+        pawnsOn7 &= ~trapdoors;
+        pawnsNotOn7 &= ~trapdoors;
+    }
+
     Bitboard enemies = (Type == EVASIONS ? pos.pieces(Them) & target:
                         Type == CAPTURES ? target : pos.pieces(Them));
 
@@ -77,9 +82,9 @@ namespace {
         Bitboard b1 = shift<Up>(pawnsNotOn7)   & emptySquares;
         Bitboard b2 = shift<Up>(b1 & TRank3BB) & emptySquares;
 
-        if (pos.game_ply() >= 24) {
-            b1 ~= trapdoors;
-            b2 ~= trapdoors;
+        if (pos.trapdoors_active()) {
+            b1 &= ~trapdoors;
+            b2 &= ~trapdoors;
         }
 
         if (Type == EVASIONS) // Consider only blocking squares
@@ -134,6 +139,13 @@ namespace {
         Bitboard b2 = shift<UpLeft >(pawnsOn7) & enemies;
         Bitboard b3 = shift<Up     >(pawnsOn7) & emptySquares;
 
+        if (pos.trapdoors_active())
+        {
+            b1 &= ~trapdoors;
+            b2 &= ~trapdoors;
+            b3 &= ~trapdoors;
+        }
+
         while (b1)
             moveList = make_promotions<Type, UpRight>(moveList, pop_lsb(&b1), ksq);
 
@@ -150,9 +162,9 @@ namespace {
         Bitboard b1 = shift<UpRight>(pawnsNotOn7) & enemies;
         Bitboard b2 = shift<UpLeft >(pawnsNotOn7) & enemies;
 
-        if (pos.game_ply() >= 24) {
-            b1 ~= trapdoors;
-            b2 ~= trapdoors;
+        if (pos.trapdoors_active()) {
+            b1 &= ~trapdoors;
+            b2 &= ~trapdoors;
         }
 
         while (b1)
@@ -169,6 +181,9 @@ namespace {
 
         if (pos.ep_square() != SQ_NONE)
         {
+            if (pos.trapdoors_active() && (trapdoors & pos.ep_square()))
+                return moveList;
+
             assert(rank_of(pos.ep_square()) == relative_rank(Us, RANK_6));
 
             // An en passant capture can be an evasion only if the checking piece
@@ -200,6 +215,9 @@ namespace {
 
     for (Square from = *pl; from != SQ_NONE; from = *++pl)
     {
+        if (!(pos.pieces(us, Pt) & from))
+            continue;
+
         if (Checks)
         {
             if (  (Pt == BISHOP || Pt == ROOK || Pt == QUEEN)
@@ -215,7 +233,7 @@ namespace {
         if (Checks)
             b &= pos.check_squares(Pt);
 
-        if (pos.game_ply() >= 24)
+        if (pos.trapdoors_active())
             b &= ~trapdoors;
 
         while (b)
@@ -233,6 +251,9 @@ namespace {
     constexpr CastlingRights OOO = Us & QUEEN_SIDE;
     constexpr bool Checks = Type == QUIET_CHECKS; // Reduce template instantations
 
+    if (pos.trapdoors_active())
+        target &= ~trapdoors;
+
     moveList = generate_pawn_moves<Us, Type>(pos, moveList, target);
     moveList = generate_moves<KNIGHT, Checks>(pos, moveList, Us, target);
     moveList = generate_moves<BISHOP, Checks>(pos, moveList, Us, target);
@@ -243,6 +264,10 @@ namespace {
     {
         Square ksq = pos.square<KING>(Us);
         Bitboard b = pos.attacks_from<KING>(ksq) & target;
+
+        if (pos.trapdoors_active())
+            b &= ~trapdoors;
+
         while (b)
             *moveList++ = make_move(ksq, pop_lsb(&b));
 
@@ -310,6 +335,9 @@ ExtMove* generate<QUIET_CHECKS>(const Position& pos, ExtMove* moveList) {
 
      Bitboard b = pos.attacks_from(pt, from) & ~pos.pieces();
 
+     if (pos.trapdoors_active())
+         b &= ~trapdoors;
+
      if (pt == KING)
          b &= ~PseudoAttacks[QUEEN][pos.square<KING>(~us)];
 
@@ -345,6 +373,8 @@ ExtMove* generate<EVASIONS>(const Position& pos, ExtMove* moveList) {
 
   // Generate evasions for king, capture and non capture moves
   Bitboard b = pos.attacks_from<KING>(ksq) & ~pos.pieces(us) & ~sliderAttacks;
+    if (pos.trapdoors_active())
+            b &= ~trapdoors;
   while (b)
       *moveList++ = make_move(ksq, pop_lsb(&b));
 
@@ -364,6 +394,9 @@ ExtMove* generate<EVASIONS>(const Position& pos, ExtMove* moveList) {
 
 template<>
 ExtMove* generate<LEGAL>(const Position& pos, ExtMove* moveList) {
+
+    if (pos.is_terminal())
+            return moveList;
 
   Color us = pos.side_to_move();
   Bitboard pinned = pos.blockers_for_king(us) & pos.pieces(us);
